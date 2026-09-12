@@ -1,0 +1,33 @@
+[package]
+name = "archive-ovy"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+anyhow = "1.0.104"
+
+# For password hashing
+argon2 = "0.6.0"
+askama = "0.16.1"
+
+axum = "0.8.9"
+axum-login = "0.18.0"
+axum-messages = "0.8.0"
+
+secrecy = { version = "0.10.3", features = ["serde"] }
+
+serde = "1.0.229"
+serde_json = "1.0.151"
+
+sqlx = { version = "0.8.1", features = ["sqlite", "time", "runtime-tokio"] }
+
+thiserror = "2.0.20"
+
+tokio = { version = "1.53.1", features = ["rt-multi-thread"] }
+tower = { version = "0.5.2", features = ["timeout"] }
+tower-http = { version = "0.7.1", features = ["trace"] }
+tower-sessions = { version = "0.14.0", default-features = false, features = ["signed"] }
+tower-sessions-sqlx-store = { version = "0.15.0", features = ["sqlite"] }
+
+tracing = "0.1.44"
+tracing-subscriber = { version = "0.3.23", features = ["env-filter", "fmt"] }

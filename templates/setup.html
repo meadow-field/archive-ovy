@@ -1,0 +1,73 @@
+<!DOCTYPE html>
+<html lang="en">
+
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Register</title>
+    <link rel="stylesheet" href="/css/style.css">
+</head>
+
+<body>
+    <main class="register-container">
+        <div class="register-card">
+            <h1>Create admin account</h1>
+            <p class="subtitle">There is no admin account created yet. You must create one before you can start saving
+                pages.</p>
+            <form id="register-form" action="/register_admin" method="POST">
+                <div class="form-group">
+                    <label for="username">Username</label>
+                    <input type="text" id="username" name="username" placeholder="Enter your username" required
+                        autocomplete="username" pattern="[A-Za-z0-9_-]+" maxlength="{{ username_max_length }}">
+                </div>
+
+                <div class="form-group">
+                    <label for="password">Password</label>
+                    <input type="password" id="password" name="password" placeholder="Create a password" required
+                        autocomplete="new-password" minlength="{{ password_min_length }}"
+                        maxlength="{{ password_max_length }}">
+                </div>
+
+                <div class="form-group">
+                    <label for="confirm-password">Confirm password</label>
+                    <input type="password" id="confirm-password" placeholder="Enter the password again" required
+                        autocomplete="new-password" minlength="{{ password_min_length }}"
+                        maxlength="{{ password_max_length }}">
+                </div>
+
+                <p id="register-error"> 
+                    {% if let Some(message) = message %} 
+                        {{ message }}
+                    {% endif %} 
+                </p>
+
+                <button type="submit">Create account</button>
+            </form>
+        </div>
+    </main>
+    <script>
+        const form = document.getElementById("register-form");
+        const password = document.getElementById("password");
+        const confirmPassword = document.getElementById("confirm-password");
+        const error = document.getElementById("register-error");
+
+        function input_error(event, text) {
+            event.preventDefault();
+
+            error.textContent = text;
+        }
+
+        form.addEventListener("submit", (event) => {
+            if (password.value !== confirmPassword.value) {
+                input_error(event, "Passwords do not match.");
+
+                confirmPassword.focus();
+            }
+            else {
+                error.textContent = "";
+            }
+        });
+    </script>
+</body>
+
+</html>
