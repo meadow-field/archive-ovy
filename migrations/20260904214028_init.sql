@@ -11,9 +11,8 @@ CREATE TABLE groups (
 );
 
 CREATE TABLE snapshots (
-    id INTEGER
-    
-)
+    id INTEGER PRIMARY KEY AUTOINCREMENT
+);
 
 CREATE TABLE user_groups (
     user_id INTEGER NOT NULL,

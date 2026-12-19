@@ -1,44 +1,44 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
 
 <head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Login</title>
-    <style>
-        label {
-            display: block;
-            margin-bottom: 5px;
-        }
-    </style>
+    <link rel="stylesheet" href="/css/style.css">
 </head>
 
 <body>
-    <ul>
-        {% for message in messages %}
-        <li>
-            <span><strong>{{ message }}</strong></span>
-        </li>
-        {% endfor %}
-    </ul>
+    <main class="login-container">
+        <div class="login-card">
+            <h1>Login</h1>
+            <form id="login" action="/login" method="POST">
+                <div class="form-group">
+                    <label for="username">Username</label>
+                    <input type="text" id="username" name="username" placeholder="Enter your username" required
+                        autocomplete="username" pattern="[A-Za-z0-9_-]+">
+                </div>
 
-    <form method="post">
-        <fieldset>
-            <legend>User login</legend>
-            <p>
-                <label for="username">Username</label>
-                <input name="username" id="username" value="ferris" />
-            </p>
-            <p>
-                <label for="password">Password</label>
-                <input name="password" id="password" type="password" value="hunter42" />
-            </p>
-        </fieldset>
+                <div class="form-group">
+                    <label for="password">Password</label>
+                    <input type="password" id="password" name="password" placeholder="Enter your password" required
+                        autocomplete="current-password">
+                </div>
 
-        <button type="submit">Login</button>
+                <p id="login-error">
+                    {% if let Some(message) = message %}
+                    {{ message }}
+                    {% endif %}
+                </p>
 
-        {% if let Some(next) = next %}
-        <input type="hidden" name="next" value="{{next}}" />
-        {% endif %}
-    </form>
+                {% if let Some(next) = next %}
+                <input type="hidden" name="next" value="{{next}}" />
+                {% endif %}
+
+                <button type="submit">Login</button>
+            </form>
+        </div>
+    </main>
 </body>
 
 </html>

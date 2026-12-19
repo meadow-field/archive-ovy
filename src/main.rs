@@ -1,14 +1,21 @@
 pub mod error;
 pub mod users;
+pub mod utils;
 pub mod web;
+pub mod worker;
 
-use std::sync::Arc;
+use std::{
+    env::VarError::{NotPresent, NotUnicode},
+    fmt::Display,
+    sync::Arc,
+};
 
 use anyhow::Context as _;
 use argon2::PasswordHasher as _;
 use axum::{Router, http::StatusCode};
 use axum_login::{login_required, tower_sessions::ExpiredDeletion as _};
 use sqlx::SqlitePool;
+use tokio::sync::Notify;
 use tower::ServiceBuilder;
 use tower_sessions_sqlx_store::SqliteStore;
 use tracing::instrument;
@@ -24,10 +31,14 @@ const DEFAULT_DATABASE: &str = "sqlite://archive-ovy.db";
 const PORT_ENV: &str = "PORT";
 const DEFAULT_PORT: u16 = 80;
 
-#[derive(Clone)]
+const WORKER_COUNT_ENV: &str = "WORKER_COUNT";
+const DEFAULT_WORKER_COUNT: u32 = 3;
+
+#[derive(Clone, Debug)]
 pub struct AppState {
     // SqlitePool is effectively an Arc, so it's cheap to clone
     pool: SqlitePool,
+    sender: async_channel::Sender<()>,
 }
 
 async fn not_found() -> (StatusCode, Html<&'static str>) {
@@ -38,7 +49,7 @@ async fn not_found() -> (StatusCode, Html<&'static str>) {
 }
 
 #[instrument]
-async fn build_router(pool: SqlitePool) -> anyhow::Result<Router> {
+pub(crate) async fn build_router(pool: SqlitePool, sender: async_channel::Sender<()>) -> anyhow::Result<Router> {
     let session_store = SqliteStore::new(pool.clone());
 
     session_store
@@ -47,8 +58,11 @@ async fn build_router(pool: SqlitePool) -> anyhow::Result<Router> {
         .context("migrating session store")?;
 
     // TODO: possibly delete expired cookies continously
-    session_store.delete_expired().await.context("deleting expired sessions")?;
-    
+    session_store
+        .delete_expired()
+        .await
+        .context("deleting expired sessions")?;
+
     let key = tower_sessions::cookie::Key::generate();
 
     let session_layer = tower_sessions::SessionManagerLayer::new(session_store)
@@ -70,10 +84,15 @@ async fn build_router(pool: SqlitePool) -> anyhow::Result<Router> {
 
     let auth_layer = axum_login::AuthManagerLayerBuilder::new(backend, session_layer).build();
 
-    let state = AppState { pool };
+    let state = AppState { 
+        pool,
+        sender,
+    };
 
     Ok(Router::<AppState>::new()
         .merge(web::router())
+        .route_layer(login_required!(UserBackend, login_url = "/login"))
+        .merge(web::auth::router())
         .layer(
             ServiceBuilder::new()
                 .layer(axum::error_handling::HandleErrorLayer::new(|_| async {
@@ -84,12 +103,49 @@ async fn build_router(pool: SqlitePool) -> anyhow::Result<Router> {
                 ))
                 .layer(tower_http::trace::TraceLayer::new_for_http()),
         )
-        .route_layer(login_required!(UserBackend, login_url = "/login"))
-        .merge(web::auth::router())
         .layer(axum_messages::MessagesManagerLayer)
         .layer(auth_layer)
         .with_state(state)
         .fallback(not_found))
+}
+
+async fn display_setup_message(pool: &SqlitePool) -> anyhow::Result<()> {
+    if !crate::users::admin_user_exists(pool).await? {
+        println!(
+            "No admin user has been registered yet. Navigate to the site to create one to start archiving websites."
+        )
+    }
+
+    Ok(())
+}
+
+fn read_env_default<T: std::str::FromStr>(name: &'static str, default: impl Into<T> + Display) -> T {
+    let env = std::env::var(name);
+
+    let result = env.map(|x| x.parse::<T>().ok());
+
+    match result {
+        Ok(Some(res)) => res,
+        Ok(None) => {
+            tracing::warn!("{} env is invalid, using default {}", name, default);
+
+            default.into()
+        }
+        Err(NotUnicode(_)) => {
+            tracing::warn!(
+                "{} env is not valid unicode, using default {}",
+                name,
+                default
+            );
+
+            default.into()
+        }
+        Err(NotPresent) => {
+            tracing::info!("{} env not set, using default {}", name, default);
+
+            default.into()
+        }
+    }
 }
 
 #[tokio::main]
@@ -97,8 +153,6 @@ async fn main() -> anyhow::Result<()> {
     tracing_subscriber::registry()
         .with(
             tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                // axum logs rejections from built-in extractors with the `axum::rejection`
-                // target, at `TRACE` level. `axum::rejection=trace` enables showing those events
                 format!(
                     "{}=debug,tower_http=debug,axum::rejection=trace",
                     env!("CARGO_CRATE_NAME")
@@ -109,16 +163,9 @@ async fn main() -> anyhow::Result<()> {
         .with(tracing_subscriber::fmt::layer())
         .init();
 
-    let db = std::env::var(DATABASE_URL_ENV);
-    let database_url = db.as_deref().unwrap_or_else(|_| {
-        tracing::info!(
-            "DATABASE_URL env not set, using default URL {}",
-            DEFAULT_DATABASE
-        );
-        DEFAULT_DATABASE
-    });
+    let database_url: String = read_env_default(DATABASE_URL_ENV, DEFAULT_DATABASE);
 
-    let pool = SqlitePool::connect(database_url)
+    let pool = SqlitePool::connect(&database_url)
         .await
         .context("starting database")?;
 
@@ -127,21 +174,15 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("running database migrations")?;
 
-    let port = match std::env::var(PORT_ENV) {
-        Ok(value) => value.trim().parse().unwrap_or_else(|_| {
-            tracing::warn!(
-                "PORT env was not a valid u16, using default port {}",
-                DEFAULT_PORT
-            );
-            DEFAULT_PORT
-        }),
-        Err(_) => {
-            tracing::info!("PORT env not set, using default port {}", DEFAULT_PORT);
-            DEFAULT_PORT
-        }
-    };
+    let port: u16 = read_env_default(PORT_ENV, DEFAULT_PORT);
 
-    let router = build_router(pool.clone())
+    let worker_count = read_env_default(WORKER_COUNT_ENV, DEFAULT_WORKER_COUNT);
+
+    let (tx, rx): (async_channel::Sender<()>, async_channel::Receiver<()>) = async_channel::unbounded();
+
+    worker::spawn_workers(worker_count, &pool, rx).await?;
+
+    let router = build_router(pool.clone(), tx)
         .await
         .context("building router")?;
 
@@ -149,8 +190,13 @@ async fn main() -> anyhow::Result<()> {
         .await
         .context("starting TCP server")?;
 
-    // Axum never throws an error on axum::serve
+    display_setup_message(&pool)
+        .await
+        .context("trying to display setup message")?;
+
     tracing::info!("Archive-ovy server started 🐟");
+
+    println!("Archive-ovy server started 🐟");
 
     axum::serve(listener, router)
         .await

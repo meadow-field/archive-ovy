@@ -28,7 +28,7 @@ pub struct UserInfo {
 #[derive(serde::Deserialize, Debug, Clone)]
 pub struct UserCredentials {
     pub username: String,
-    password: secrecy::SecretString,
+    pub password: secrecy::SecretString,
     pub next: Option<String>,
 }
 
@@ -138,6 +138,7 @@ pub fn is_valid_password(password: &str) -> bool {
 /// Checks if a string is a valid username. Does not check for availability.
 pub fn is_valid_username(username: &str) -> bool {
     username.chars().all(|c| char::is_ascii_alphanumeric(&c))
+        && !username.is_empty()
         && username.len() <= USERNAME_MAX_LENGTH
 }
 
@@ -145,7 +146,7 @@ pub fn validate_user(creds: &UserCredentials) -> bool {
     is_valid_password(&creds.password.expose_secret()) && is_valid_username(&creds.username)
 }
 
-pub async fn admin_user_exists(state: &AppState) -> anyhow::Result<bool> {
+pub async fn admin_user_exists(pool: &SqlitePool) -> anyhow::Result<bool> {
     let result: i64 = sqlx::query_scalar!(
         r#"
         SELECT EXISTS (
@@ -155,7 +156,7 @@ pub async fn admin_user_exists(state: &AppState) -> anyhow::Result<bool> {
         )
         "#
     )
-    .fetch_one(&state.pool)
+    .fetch_one(pool)
     .await?;
 
     Ok(result == 1)
@@ -191,7 +192,6 @@ pub async fn register_user(
         return Err(RegisterError::InvalidCredentials);
     }
 
-    // Argon2 with default params (Argon2id v19), generating a random salt
     let argon2 = Argon2::default();
 
     let password_hash = tokio::task::spawn_blocking(move || {
@@ -221,5 +221,35 @@ pub async fn register_user(
     .await
     .context("creating user")?;
 
+    debug_assert!(user.as_ref().is_none_or(|u| u.username == creds.username));
+
     user.ok_or(RegisterError::UsernameTaken)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axum::{
+        body::Body,
+        extract::connect_info::MockConnectInfo,
+        http::{self, Request, StatusCode},
+    };
+    use serde_json::{json, Value};
+    use tokio::net::TcpListener;
+    use tower::{Service, ServiceExt}; // for `call`, `oneshot`, and `ready`
+
+    #[tokio::test]
+    async fn test_password_verification() {
+        assert_eq!(is_valid_password(&"a".repeat(PASSWORD_MAX_LENGTH + 1)), false);
+        assert_eq!(is_valid_password(&"a".repeat(PASSWORD_MAX_LENGTH)), true);
+    }
+
+    #[tokio::test]
+    async fn test_username_verification() {
+        assert_eq!(is_valid_username(&"a".repeat(USERNAME_MAX_LENGTH + 1)), false);
+        assert_eq!(is_valid_username(&""), false);
+        assert_eq!(is_valid_username(&"a".repeat(USERNAME_MAX_LENGTH)), true);
+
+        assert_eq!(is_valid_username("aaaa$$aaa"), false);
+    }
 }
